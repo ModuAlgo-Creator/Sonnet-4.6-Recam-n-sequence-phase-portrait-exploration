@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Recamán — Step Through</title>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body { background:#030508; color:#ccd; font-family:monospace; overflow:hidden; display:flex; flex-direction:column; height:100vh; }
+#top { display:flex; gap:10px; align-items:center; padding:8px 12px; flex-wrap:wrap; font-size:11px; background:#040810; border-bottom:1px solid #0d1520; }
+button { background:#1a2240; border:1px solid #336; color:#8af; padding:5px 14px; cursor:pointer; font-size:11px; font-family:monospace; }
+button:hover { background:#1e2a50; }
+button.on { background:#1e3060; border-color:#66a; color:#adf; }
+#stepInfo { font-size:13px; color:#aac; min-width:220px; }
+#moveInfo { font-size:12px; padding:3px 10px; border-radius:2px; }
+.sub { background:#2a1200; color:#f80; border:1px solid #532; }
+.add { background:#001a2a; color:#0cf; border:1px solid #256; }
+.rev { background:#1a1a00; color:#ffdd00; border:1px solid #554; }
+#main { flex:1; display:grid; grid-template-columns:1fr 1fr; grid-template-rows:1fr 1fr; gap:2px; padding:2px; min-height:0; }
+.view { position:relative; border:1px solid #0d1520; overflow:hidden; }
+canvas { position:absolute; top:0; left:0; }
+.vlabel { position:absolute; top:5px; left:7px; font-size:9px; color:#334; pointer-events:none; z-index:2; }
+#scrubRow { display:flex; align-items:center; gap:8px; padding:6px 12px; background:#040810; border-top:1px solid #0d1520; font-size:11px; color:#556; }
+#scrubRow input[type=range] { flex:1; }
+#sweetPanel { display:none; padding:4px 12px 8px; background:#040810; border-top:1px solid #0d1520; }
+#sweetMsg { font-size:10px; color:#778; margin-bottom:4px; }
+#sweetCanvas { display:block; width:100%; height:72px; cursor:pointer; }
+</style>
+</head>
+<body>
+
+<div id="top">
+  <button id="btnPrev">◀ Prev</button>
+  <button id="btnNext">Next ▶</button>
+  <button id="btnPlay">▶ Play</button>
+  <button id="btnStop">■</button>
+  <button id="btnSweet">Sweet Spot</button>
+  <button id="btnRevisit" onclick="toggleRevisit()">Revisit Only</button>
+  <label style="color:#556;">Lag: <input type="range" id="slLag" min="1" max="30" value="1" style="width:80px"> <span id="lblLag">1</span></label>
+  <label style="color:#556;">Speed: <input type="range" id="slSpeed" min="1" max="20" value="3" style="width:70px"> <span id="lblSpeed">3</span></label>
+  <div id="stepInfo">trail: 1</div>
+  <div id="moveInfo" class="add">add →</div>
+</div>
+
+<div id="main">
+  <div class="view"><canvas id="cvFace"></canvas><div class="vlabel">FACE — PCA locked</div></div>
+  <div class="view"><canvas id="cvTop"></canvas><div class="vlabel">TOP</div></div>
+  <div class="view"><canvas id="cvSide"></canvas><div class="vlabel">SIDE</div></div>
+  <div class="view"><canvas id="cvFree"></canvas><div class="vlabel">FREE — drag to rotate</div></div>
+</div>
+
+<div id="sweetPanel">
+  <div id="sweetMsg">Computing...</div>
+  <canvas id="sweetCanvas" height="72"></canvas>
+</div>
+
+<div id="scrubRow">
+  <span>1</span>
+  <input type="range" id="slTrail" min="1" max="500" value="1">
+  <span id="lblMax">500</span>
+  <span style="margin-left:8px; color:#446;">◀ ▶ arrow keys also step</span>
+</div>
+
+<script>
+const N = 600;
+
+function recaman(N){
+  const s=[], seen=new Set(); s[0]=0; seen.add(0);
+  for(let n=1;n<N;n++){
+    const b=s[n-1]-n;
+    s[n]=(b>0&&!seen.has(b))?b:s[n-1]+n;
+    seen.add(s[n]);
+  }
+  return s;
+}
+function movingAvg(arr,w){
+  return arr.map((v,i)=>{let s=0,c=0;for(let j=Math.max(0,i-w);j<=Math.min(arr.length-1,i+w);j++){s+=arr[j];c++;}return s/c;});
+}
+function normalize(arr){
+  const mn=Math.min(...arr),mx=Math.max(...arr),r=mx-mn||1;
+  return arr.map(v=>(v-mn)/r*2-1);
+}
+
+const rawSeq  = recaman(N);
+const trend   = movingAvg(rawSeq, 30);
+const residual= normalize(rawSeq.map((v,i)=>v-trend[i]));
+const moves   = rawSeq.map((v,i)=>i===0?false:v<rawSeq[i-1]);
+
+// Track add moves that land on already-visited numbers (the loophole)
+const addRevisits = new Array(N).fill(false);
+{
+  const seenCheck = new Set([rawSeq[0]]);
+  for(let n=1;n<N;n++){
+    if(!moves[n] && seenCheck.has(rawSeq[n])) addRevisits[n]=true;
+    seenCheck.add(rawSeq[n]);
+  }
+}
+
+const slLag   = document.getElementById('slLag');
+const slTrail = document.getElementById('slTrail');
+const slSpeed = document.getElementById('slSpeed');
+const lblLag  = document.getElementById('lblLag');
+const lblMax  = document.getElementById('lblMax');
+const stepInfo= document.getElementById('stepInfo');
+const moveInfo= document.getElementById('moveInfo');
+
+let revisitOnly = false;
+function toggleRevisit(){
+  revisitOnly = !revisitOnly;
+  const btn = document.getElementById('btnRevisit');
+  btn.style.background = revisitOnly ? '#2a2200' : '';
+  btn.style.color = revisitOnly ? '#ffdd00' : '';
+  btn.style.borderColor = revisitOnly ? '#665500' : '';
+  drawAll();
+}
+
+let allPts=[];
+function buildPoints(){
+  const lag=parseInt(slLag.value);
+  allPts=[];
+  const warmup=0; // no warmup — start from beginning to match trail numbers
+  for(let i=warmup;i<N-2*lag;i++){
+    allPts.push({
+      pt:[residual[i],residual[i+lag],residual[i+2*lag]],
+      isSub:moves[i],
+      isRevisit:addRevisits[i],
+      seqVal:rawSeq[i],
+      step:i
+    });
+  }
+  slTrail.max=allPts.length;
+  lblMax.textContent=allPts.length;
+}
+
+// PCA
+function pca(pts){
+  if(pts.length<4) return null;
+  const mx=pts.reduce((s,p)=>s+p[0],0)/pts.length;
+  const my=pts.reduce((s,p)=>s+p[1],0)/pts.length;
+  const mz=pts.reduce((s,p)=>s+p[2],0)/pts.length;
+  let cxx=0,cyy=0,czz=0,cxy=0,cxz=0,cyz=0;
+  for(const p of pts){
+    const dx=p[0]-mx,dy=p[1]-my,dz=p[2]-mz;
+    cxx+=dx*dx;cyy+=dy*dy;czz+=dz*dz;cxy+=dx*dy;cxz+=dx*dz;cyz+=dy*dz;
+  }
+  const n=pts.length;
+  cxx/=n;cyy/=n;czz/=n;cxy/=n;cxz/=n;cyz/=n;
+  function mv(v){return[cxx*v[0]+cxy*v[1]+cxz*v[2],cxy*v[0]+cyy*v[1]+cyz*v[2],cxz*v[0]+cyz*v[1]+czz*v[2]];}
+  function nm(v){const l=Math.sqrt(v[0]**2+v[1]**2+v[2]**2)||1;return v.map(x=>x/l);}
+  function dot(a,b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];}
+  let v1=[1,0.5,0.3]; for(let i=0;i<400;i++) v1=nm(mv(v1));
+  let v2=[0.3,1,0.5]; for(let i=0;i<400;i++){const m=mv(v2);const d=dot(m,v1);v2=nm([m[0]-d*v1[0],m[1]-d*v1[1],m[2]-d*v1[2]]);}
+  const v3=[v1[1]*v2[2]-v1[2]*v2[1],v1[2]*v2[0]-v1[0]*v2[2],v1[0]*v2[1]-v1[1]*v2[0]];
+  return{v1,v2,v3};
+}
+
+let pcaAxes=null;
+function refreshPCA(){
+  if(allPts.length>10) pcaAxes=pca(allPts.map(p=>p.pt));
+}
+
+// Free rotation
+let rotX=0.3,rotY=-0.5,freeZoom=1,drag=false,lmx=0,lmy=0;
+const cvFree=document.getElementById('cvFree');
+cvFree.addEventListener('mousedown',e=>{drag=true;lmx=e.clientX;lmy=e.clientY;});
+cvFree.addEventListener('mouseup',()=>drag=false);
+cvFree.addEventListener('mouseleave',()=>drag=false);
+cvFree.addEventListener('mousemove',e=>{if(!drag)return;rotY+=(e.clientX-lmx)*0.012;rotX+=(e.clientY-lmy)*0.012;lmx=e.clientX;lmy=e.clientY;drawAll();});
+cvFree.addEventListener('wheel',e=>{freeZoom*=e.deltaY>0?0.92:1.09;freeZoom=Math.max(0.2,Math.min(6,freeZoom));drawAll();},{passive:true});
+
+function projStd(x,y,z,W,H){
+  const cx=Math.cos(rotX),sx=Math.sin(rotX),cy=Math.cos(rotY),sy=Math.sin(rotY);
+  const x1=x*cy+z*sy,z1=-x*sy+z*cy,y2=y*cx-z1*sx,z2=y*sx+z1*cx;
+  const fov=Math.min(W,H)*freeZoom;
+  return{sx:W/2+x1*fov/(z2+2.5),sy:H/2-y2*fov/(z2+2.5),d:z2};
+}
+function projPCA(x,y,z,W,H,ax,axi){
+  // axi: 0=face(v1,v2), 1=top(v1,v3), 2=side(v3,v2)
+  if(!ax) return projStd(x,y,z,W,H);
+  let sx2d,sy2d,depth;
+  if(axi===0){sx2d=x*ax.v1[0]+y*ax.v1[1]+z*ax.v1[2];sy2d=x*ax.v2[0]+y*ax.v2[1]+z*ax.v2[2];depth=x*ax.v3[0]+y*ax.v3[1]+z*ax.v3[2];}
+  else if(axi===1){sx2d=x*ax.v1[0]+y*ax.v1[1]+z*ax.v1[2];sy2d=x*ax.v3[0]+y*ax.v3[1]+z*ax.v3[2];depth=x*ax.v2[0]+y*ax.v2[1]+z*ax.v2[2];}
+  else{sx2d=x*ax.v3[0]+y*ax.v3[1]+z*ax.v3[2];sy2d=x*ax.v2[0]+y*ax.v2[1]+z*ax.v2[2];depth=x*ax.v1[0]+y*ax.v1[1]+z*ax.v1[2];}
+  const scale=Math.min(W,H)*0.42;
+  return{sx:W/2+sx2d*scale,sy:H/2-sy2d*scale,d:depth};
+}
+
+function drawView(cv, trail, projFn){
+  const rect=cv.parentElement.getBoundingClientRect();
+  const W=Math.round(rect.width)||400, H=Math.round(rect.height)||300;
+  if(cv.width!==W) cv.width=W;
+  if(cv.height!==H) cv.height=H;
+  const ctx=cv.getContext('2d');
+  ctx.fillStyle='#030508'; ctx.fillRect(0,0,W,H);
+
+  const sub=revisitOnly ? allPts.filter(p=>p.isRevisit) : allPts.slice(0,trail);
+  if(sub.length<2) return;
+
+  // Project in time order — lines connect consecutive sequence steps (the actual trajectory)
+  const proj=sub.map((p,i)=>({p:projFn(...p.pt,W,H),t:i/sub.length,isSub:p.isSub,isRevisit:p.isRevisit,isLast:i===sub.length-1}));
+
+  ctx.lineWidth=1.0;
+  for(let i=1;i<proj.length;i++){
+    const t=proj[i].t;
+    ctx.strokeStyle=proj[i].isSub
+      ?`hsla(28,90%,${30+t*45}%,${0.15+t*0.8})`
+      :proj[i].isRevisit
+        ?`hsla(55,100%,${30+t*45}%,${0.15+t*0.8})`
+        :`hsla(188,85%,${25+t*40}%,${0.15+t*0.8})`;
+    ctx.beginPath();
+    ctx.moveTo(proj[i-1].p.sx,proj[i-1].p.sy);
+    ctx.lineTo(proj[i].p.sx,proj[i].p.sy);
+    ctx.stroke();
+  }
+
+  // Highlight the newest point
+  const newest=revisitOnly ? sub[sub.length-1] : allPts[trail-1];
+  if(newest){
+    const np=projFn(...newest.pt,W,H);
+    ctx.fillStyle=newest.isSub?'#ff9900':newest.isRevisit?'#ffdd00':'#00ddff';
+    ctx.beginPath(); ctx.arc(np.sx,np.sy,5,0,Math.PI*2); ctx.fill();
+    ctx.strokeStyle='#fff'; ctx.lineWidth=1; ctx.beginPath(); ctx.arc(np.sx,np.sy,5,0,Math.PI*2); ctx.stroke();
+  }
+}
+
+function drawAll(){
+  const trail=parseInt(slTrail.value);
+  const newest=allPts[trail-1];
+
+  // Update info
+  if(newest){
+    stepInfo.textContent=`trail: ${trail}  step: ${newest.step}  val: ${newest.seqVal}`;
+    moveInfo.textContent=newest.isSub?'subtract ←':newest.isRevisit?'revisit ↻':'add →';
+    moveInfo.className=newest.isSub?'sub':newest.isRevisit?'rev':'add';
+  }
+
+  drawView(document.getElementById('cvFace'), trail, (x,y,z,W,H)=>projPCA(x,y,z,W,H,pcaAxes,0));
+  drawView(document.getElementById('cvTop'),  trail, (x,y,z,W,H)=>projPCA(x,y,z,W,H,pcaAxes,1));
+  drawView(document.getElementById('cvSide'), trail, (x,y,z,W,H)=>projPCA(x,y,z,W,H,pcaAxes,2));
+  drawView(cvFree, trail, projStd);
+}
+
+// Controls
+slLag.addEventListener('input',()=>{lblLag.textContent=slLag.value;buildPoints();refreshPCA();drawAll();});
+slTrail.addEventListener('input',()=>drawAll());
+slSpeed.addEventListener('input',()=>document.getElementById('lblSpeed').textContent=slSpeed.value);
+
+document.getElementById('btnPrev').addEventListener('click',()=>{
+  slTrail.value=Math.max(1,parseInt(slTrail.value)-1); drawAll();
+});
+document.getElementById('btnNext').addEventListener('click',()=>{
+  slTrail.value=Math.min(allPts.length,parseInt(slTrail.value)+1); drawAll();
+});
+
+// Arrow keys
+document.addEventListener('keydown',e=>{
+  if(e.key==='ArrowRight'||e.key==='ArrowUp'){
+    e.preventDefault(); slTrail.value=Math.min(allPts.length,parseInt(slTrail.value)+1); drawAll();
+  } else if(e.key==='ArrowLeft'||e.key==='ArrowDown'){
+    e.preventDefault(); slTrail.value=Math.max(1,parseInt(slTrail.value)-1); drawAll();
+  }
+});
+
+// Auto-play
+let playing=false,playFrame=null;
+document.getElementById('btnPlay').addEventListener('click',()=>{
+  if(playing){playing=false;cancelAnimationFrame(playFrame);document.getElementById('btnPlay').textContent='▶ Play';return;}
+  playing=true; document.getElementById('btnPlay').textContent='■ Pause';
+  let frameCount=0;
+  function step(){
+    if(!playing) return;
+    const speed=parseInt(slSpeed.value);
+    frameCount++;
+    if(frameCount%Math.max(1,Math.floor(21-speed))===0){
+      const cur=parseInt(slTrail.value);
+      if(cur>=allPts.length){playing=false;document.getElementById('btnPlay').textContent='▶ Play';return;}
+      slTrail.value=cur+1; drawAll();
+    }
+    playFrame=requestAnimationFrame(step);
+  }
+  step();
+});
+document.getElementById('btnStop').addEventListener('click',()=>{
+  playing=false; cancelAnimationFrame(playFrame);
+  document.getElementById('btnPlay').textContent='▶ Play';
+});
+
+// Sweet Spot finder
+function computeBalance(lag){
+  const pts=[];
+  for(let i=0;i<N-2*lag;i++) pts.push([residual[i],residual[i+lag],residual[i+2*lag]]);
+  if(pts.length<10) return 0;
+  const mx=pts.reduce((s,p)=>s+p[0],0)/pts.length;
+  const my=pts.reduce((s,p)=>s+p[1],0)/pts.length;
+  const mz=pts.reduce((s,p)=>s+p[2],0)/pts.length;
+  let cxx=0,cyy=0,czz=0,cxy=0,cxz=0,cyz=0;
+  for(const p of pts){const dx=p[0]-mx,dy=p[1]-my,dz=p[2]-mz;cxx+=dx*dx;cyy+=dy*dy;czz+=dz*dz;cxy+=dx*dy;cxz+=dx*dz;cyz+=dy*dz;}
+  const n=pts.length;cxx/=n;cyy/=n;czz/=n;cxy/=n;cxz/=n;cyz/=n;
+  const trace=cxx+cyy+czz;
+  function mv(v){return[cxx*v[0]+cxy*v[1]+cxz*v[2],cxy*v[0]+cyy*v[1]+cyz*v[2],cxz*v[0]+cyz*v[1]+czz*v[2]];}
+  function nm(v){const l=Math.sqrt(v[0]**2+v[1]**2+v[2]**2)||1;return v.map(x=>x/l);}
+  function dot(a,b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];}
+  let v1=[1,0.5,0.3]; for(let i=0;i<200;i++) v1=nm(mv(v1));
+  const lam1=dot(v1,mv(v1));
+  let v2=[0.3,1,0.5]; for(let i=0;i<200;i++){const m=mv(v2);const d=dot(m,v1);v2=nm([m[0]-d*v1[0],m[1]-d*v1[1],m[2]-d*v1[2]]);}
+  const lam2=dot(v2,mv(v2));
+  const lam3=Math.max(0,trace-lam1-lam2);
+  const gm=Math.pow(Math.max(1e-12,lam1)*Math.max(1e-12,lam2)*Math.max(1e-12,lam3),1/3);
+  const am=trace/3;
+  return am>0?gm/am:0;
+}
+
+let sweetScores=null;
+function renderSweetSpot(){
+  if(!sweetScores) return;
+  const cv=document.getElementById('sweetCanvas');
+  const W=cv.clientWidth||800; cv.width=W; const H=72;
+  const ctx=cv.getContext('2d');
+  ctx.fillStyle='#030508'; ctx.fillRect(0,0,W,H);
+  const n=sweetScores.length;
+  const maxS=Math.max(...sweetScores.map(s=>s.score));
+  const bw=Math.floor((W-n)/n);
+  const curLag=parseInt(slLag.value);
+  sweetScores.forEach((s,i)=>{
+    const x=i*(bw+1);
+    const h=Math.round((s.score/maxS)*(H-14));
+    const isBest=s.score===maxS;
+    const isCur=s.lag===curLag;
+    ctx.fillStyle=isBest?'#ffd700':isCur?'#4488ff':'#1a3a5a';
+    ctx.fillRect(x,H-14-h,bw,h);
+    if(isBest||isCur||s.lag%4===0){
+      ctx.fillStyle=isBest?'#ffd700':isCur?'#88aaff':'#334';
+      ctx.font='8px monospace'; ctx.textAlign='center';
+      ctx.fillText(s.lag,x+bw/2,H-2);
+    }
+  });
+}
+
+function runSweetSpot(){
+  const panel=document.getElementById('sweetPanel');
+  const msg=document.getElementById('sweetMsg');
+  if(panel.style.display==='block'){panel.style.display='none';return;}
+  panel.style.display='block';
+  msg.textContent='Computing…';
+  setTimeout(()=>{
+    const scores=[];
+    for(let lag=1;lag<=28;lag++) scores.push({lag,score:computeBalance(lag)});
+    sweetScores=scores;
+    const best=scores.reduce((b,s)=>s.score>b.score?s:b,scores[0]);
+    msg.textContent=`Sweet spot: lag ${best.lag}  (balance ${(best.score*100).toFixed(1)}%) — click a bar to jump`;
+    renderSweetSpot();
+  },10);
+}
+
+document.getElementById('btnSweet').addEventListener('click',runSweetSpot);
+document.getElementById('sweetCanvas').addEventListener('click',e=>{
+  if(!sweetScores) return;
+  const cv=document.getElementById('sweetCanvas');
+  const W=cv.clientWidth; const n=sweetScores.length;
+  const bw=Math.floor((W-n)/n);
+  const i=Math.floor(e.offsetX/(bw+1));
+  if(i>=0&&i<n){
+    slLag.value=sweetScores[i].lag; lblLag.textContent=sweetScores[i].lag;
+    buildPoints(); refreshPCA(); drawAll(); renderSweetSpot();
+  }
+});
+
+// Init
+buildPoints();
+window.addEventListener('load',()=>{
+  setTimeout(()=>{ refreshPCA(); drawAll(); },150);
+});
+window.addEventListener('resize',()=>{drawAll();renderSweetSpot();});
+</script>
+</body>
+</html>

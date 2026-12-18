@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>Recamán — Strobe</title>
+<style>
+* { box-sizing:border-box; margin:0; padding:0; }
+body { background:#000; color:#ccc; font-family:monospace; overflow:hidden; }
+#ui { padding:10px 14px; display:flex; gap:18px; align-items:center; flex-wrap:wrap; font-size:11px; border-bottom:1px solid #111; }
+label { color:#555; display:flex; flex-direction:column; gap:3px; }
+label span { color:#888; }
+input[type=range] { width:90px; }
+#panels { display:flex; gap:4px; padding:8px; }
+.wrap { display:flex; flex-direction:column; align-items:center; gap:4px; }
+canvas { border:1px solid #111; }
+.tag { font-size:9px; color:#333; letter-spacing:2px; text-transform:uppercase; }
+</style>
+</head>
+<body>
+
+<div id="ui">
+  <label><span>Speed</span><input type="range" id="speed" min="0.1" max="8" step="0.1" value="1.5"></label>
+  <label><span>Swing X</span><input type="range" id="swingX" min="0" max="300" value="60"></label>
+  <label><span>Swing Y</span><input type="range" id="swingY" min="0" max="300" value="60"></label>
+  <label><span>Strobe rate</span><input type="range" id="strobeRate" min="0" max="20" step="0.5" value="4"></label>
+  <label><span>Trail</span><input type="range" id="trail" min="0.02" max="1" step="0.01" value="0.18"></label>
+  <label><span>Rotate</span><input type="range" id="rotSpeed" min="0" max="3" step="0.05" value="0"></label>
+  <label><span>Zoom pulse</span><input type="range" id="zoomPulse" min="0" max="0.5" step="0.01" value="0"></label>
+  <label><span>N</span><input type="range" id="nTerms" min="200" max="20000" step="100" value="800">
+    <span id="nLabel">800</span></label>
+</div>
+
+<div id="panels"></div>
+
+<script>
+// ── sequence builder ──────────────────────────────────────────────
+function buildSeq(start, N, allowNeg) {
+  const seq=new Array(N), moves=new Array(N).fill(false), rev=new Array(N).fill(false);
+  const seen=new Set();
+  seq[0]=start; seen.add(start);
+  for(let n=1;n<N;n++){
+    const sub=seq[n-1]-n;
+    const ok=!seen.has(sub)&&(allowNeg||sub>=0);
+    if(ok){seq[n]=sub;moves[n]=true;}
+    else{
+      const add=seq[n-1]+n;
+      seq[n]=add;
+      if(seen.has(add))rev[n]=true;
+    }
+    seen.add(seq[n]);
+  }
+  return {seq,moves,rev};
+}
+function movAvg(seq,half){
+  const N=seq.length,ma=new Array(N);
+  for(let i=0;i<N;i++){
+    let s=0,c=0;
+    for(let j=Math.max(0,i-half);j<=Math.min(N-1,i+half);j++){s+=seq[j];c++;}
+    ma[i]=s/c;
+  }
+  return ma;
+}
+function prepare(start,N,allowNeg){
+  const {seq,moves,rev}=buildSeq(start,N,allowNeg);
+  const ma=movAvg(seq,30);
+  const res=seq.map((v,i)=>v-ma[i]);
+  const pts=[];
+  for(let i=0;i<N-1;i++)
+    pts.push({x:res[i],y:res[i+1],isSub:moves[i],isRev:rev[i]});
+  const xs=pts.map(p=>p.x),ys=pts.map(p=>p.y);
+  const mnX=Math.min(...xs),mxX=Math.max(...xs);
+  const mnY=Math.min(...ys),mxY=Math.max(...ys);
+  const rX=mxX-mnX||1,rY=mxY-mnY||1;
+  for(const p of pts){p.nx=(p.x-mnX)/rX*2-1;p.ny=(p.y-mnY)/rY*2-1;}
+  return pts;
+}
+
+// ── layout ───────────────────────────────────────────────────────
+const CONFIGS=[
+  {start:0,   allowNeg:false, label:'START = 0'},
+  {start:-100,allowNeg:false, label:'START = −100  floor'},
+  {start:-100,allowNeg:true,  label:'START = −100  no floor'},
+];
+const canvases=[], ctxs=[];
+const container=document.getElementById('panels');
+
+function buildLayout(){
+  container.innerHTML='';
+  canvases.length=0; ctxs.length=0;
+  const avail=window.innerWidth-24;
+  const avail_h=window.innerHeight-54;
+  const cw=Math.floor(avail/3)-4;
+  const ch=Math.min(avail_h, Math.floor(cw*1.1));
+  CONFIGS.forEach((cfg,i)=>{
+    const wrap=document.createElement('div');
+    wrap.className='wrap';
+    const c=document.createElement('canvas');
+    c.width=cw; c.height=ch;
+    canvases.push(c); ctxs.push(c.getContext('2d'));
+    const tag=document.createElement('div');
+    tag.className='tag'; tag.textContent=cfg.label;
+    wrap.appendChild(c); wrap.appendChild(tag);
+    container.appendChild(wrap);
+  });
+}
+buildLayout();
+
+// ── datasets ─────────────────────────────────────────────────────
+let datasets=[];
+function recompute(){
+  const N=parseInt(document.getElementById('nTerms').value);
+  document.getElementById('nLabel').textContent=N;
+  datasets=CONFIGS.map(c=>prepare(c.start,N,c.allowNeg));
+}
+recompute();
+
+// ── animation ────────────────────────────────────────────────────
+let t=0;
+// Each panel has a slightly different phase so they're not in lockstep
+const panelPhase=[0, Math.PI*0.42, Math.PI*0.78];
+
+function frame(){
+  const speed    =parseFloat(document.getElementById('speed').value);
+  const swingX   =parseFloat(document.getElementById('swingX').value);
+  const swingY   =parseFloat(document.getElementById('swingY').value);
+  const strobeR  =parseFloat(document.getElementById('strobeRate').value);
+  const trailAlpha=parseFloat(document.getElementById('trail').value);
+  const rotSpeed =parseFloat(document.getElementById('rotSpeed').value);
+  const zoomPulse=parseFloat(document.getElementById('zoomPulse').value);
+
+  t+=0.016*speed;
+
+  ctxs.forEach((ctx,ci)=>{
+    const pts=datasets[ci]; if(!pts)return;
+    const W=canvases[ci].width, H=canvases[ci].height;
+    const ph=panelPhase[ci];
+
+    // Trail — partial clear
+    ctx.fillStyle=`rgba(0,0,0,${trailAlpha})`;
+    ctx.fillRect(0,0,W,H);
+
+    // Strobe alpha: full 0→1 blink
+    const alpha=Math.max(0, Math.sin(t*strobeR+ph));
+
+    // Viewport swing — left/right uses sin, up/down uses a different frequency
+    const dx=Math.sin(t*1.0+ph)*swingX;
+    const dy=Math.cos(t*0.73+ph)*swingY;
+
+    // Rotation
+    const rot=t*rotSpeed+ph;
+
+    // Zoom pulse
+    const zoom=1+Math.sin(t*2.1+ph)*zoomPulse;
+
+    const cx=W/2, cy=H/2;
+    const baseScale=Math.min(W,H)*0.44*zoom;
+
+    ctx.save();
+    ctx.translate(cx+dx, cy+dy);
+    ctx.rotate(rot);
+
+    for(const p of pts){
+      const px=p.nx*baseScale;
+      const py=p.ny*baseScale;
+      const col=p.isSub?`rgba(255,153,0,${alpha})`:
+                p.isRev?`rgba(255,221,0,${alpha})`:
+                        `rgba(0,221,255,${alpha})`;
+      ctx.fillStyle=col;
+      ctx.fillRect(px-1,py-1,2,2);
+    }
+
+    ctx.restore();
+  });
+
+  requestAnimationFrame(frame);
+}
+frame();
+
+let recomputeTimer=null;
+document.getElementById('nTerms').addEventListener('input',()=>{
+  document.getElementById('nLabel').textContent=document.getElementById('nTerms').value;
+  clearTimeout(recomputeTimer);
+  recomputeTimer=setTimeout(recompute,120);
+});
+window.addEventListener('resize',()=>{buildLayout();recompute();});
+</script>
+</body>
+</html>

@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Recamán Phase Portrait</title>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body { background:#030508; color:#ccd; font-family:monospace; overflow:hidden; display:flex; flex-direction:column; height:100vh; }
+#top { display:flex; gap:8px; align-items:center; padding:8px 12px; flex-wrap:wrap; font-size:11px; color:#778; }
+button { background:#1a2240; border:1px solid #336; color:#8af; padding:4px 12px; cursor:pointer; font-size:11px; font-family:monospace; }
+button:hover { background:#1e2a50; }
+button.on { background:#1e3060; border-color:#66a; color:#adf; }
+.stat { color:#78a; padding:2px 6px; background:#0c0f18; border:1px solid #223; }
+#main { flex:1; position:relative; overflow:hidden; }
+canvas { position:absolute; top:0; left:0; width:100%; height:100%; }
+#info { position:absolute; bottom:8px; left:0; right:0; text-align:center; font-size:11px; color:#556; pointer-events:none; }
+#label { position:absolute; top:8px; right:12px; font-size:11px; color:#446; text-align:right; pointer-events:none; }
+</style>
+</head>
+<body>
+<div id="top">
+  <button id="btnRecaman" class="on">Recamán</button>
+  <button id="btnOcean">Ocean Wave</button>
+  <button id="btnLorenz">Lorenz</button>
+  <button id="btnLightning">Lightning</button>
+  <button id="btnBoth">All</button>
+  <label>Lag: <input type="range" id="slLag" min="1" max="30" value="8" style="width:80px"> <span id="lblLag">8</span></label>
+  <label>Trail: <input type="range" id="slTrail" min="50" max="500" value="300" step="10" style="width:80px"> <span id="lblTrail">300</span></label>
+  <button id="btnAnim">▶ Tumble</button>
+  <button id="btnFace">Find Face</button>
+  <button id="btnTrack">▶ Track Shape</button>
+  <label>Speed: <input type="range" id="slSpeed" min="1" max="20" value="5" style="width:80px"> <span id="lblSpeed">5</span></label>
+  <button id="btnStop">■</button>
+  <span class="stat" id="stShape">drag to rotate</span>
+  <span style="color:#445;font-size:10px;">drag=rotate  scroll=zoom</span>
+</div>
+<div id="main">
+  <canvas id="cv"></canvas>
+  <div id="info">Phase portrait — the shape sound makes in 3D space</div>
+  <div id="label"></div>
+</div>
+
+<script>
+const cv      = document.getElementById('cv');
+const ctx     = cv.getContext('2d');
+const stShape = document.getElementById('stShape');
+const labelEl = document.getElementById('label');
+const slLag   = document.getElementById('slLag');
+const slTrail = document.getElementById('slTrail');
+const lblLag  = document.getElementById('lblLag');
+const lblTrail= document.getElementById('lblTrail');
+
+slLag.addEventListener('input',   ()=>{ lblLag.textContent=slLag.value;     buildPoints(); draw(); });
+slTrail.addEventListener('input', ()=>{ lblTrail.textContent=slTrail.value; draw(); });
+
+// --- Rotation state ---
+let rotX = 0.4, rotY = -0.6, zoom = 1.0;
+let dragging=false, lastMX=0, lastMY=0;
+cv.addEventListener('mousedown', e=>{ dragging=true; lastMX=e.clientX; lastMY=e.clientY; });
+cv.addEventListener('mouseup',   ()=>dragging=false);
+cv.addEventListener('mouseleave',()=>dragging=false);
+cv.addEventListener('mousemove', e=>{
+  if (!dragging) return;
+  rotY += (e.clientX-lastMX)*0.01;
+  rotX += (e.clientY-lastMY)*0.01;
+  lastMX=e.clientX; lastMY=e.clientY;
+  draw();
+});
+cv.addEventListener('wheel', e=>{
+  zoom *= e.deltaY>0 ? 0.93 : 1.07;
+  zoom = Math.max(0.2, Math.min(5, zoom));
+  draw();
+});
+
+// Touch support
+cv.addEventListener('touchstart', e=>{ dragging=true; lastMX=e.touches[0].clientX; lastMY=e.touches[0].clientY; });
+cv.addEventListener('touchend',   ()=>dragging=false);
+cv.addEventListener('touchmove',  e=>{
+  if (!dragging) return;
+  rotY += (e.touches[0].clientX-lastMX)*0.01;
+  rotX += (e.touches[0].clientY-lastMY)*0.01;
+  lastMX=e.touches[0].clientX; lastMY=e.touches[0].clientY;
+  draw();
+});
+
+// --- Data ---
+const N = 500;
+function recaman(N) {
+  const s=[], seen=new Set(); s[0]=0; seen.add(0);
+  for(let n=1;n<N;n++){
+    const b=s[n-1]-n;
+    s[n]=(b>0&&!seen.has(b))?b:s[n-1]+n;
+    seen.add(s[n]);
+  }
+  return s;
+}
+function movingAvg(arr,w){
+  return arr.map((v,i)=>{let s=0,c=0;for(let j=Math.max(0,i-w);j<=Math.min(arr.length-1,i+w);j++){s+=arr[j];c++;}return s/c;});
+}
+function normalize(arr){
+  const mn=Math.min(...arr),mx=Math.max(...arr),r=mx-mn||1;
+  return arr.map(v=>(v-mn)/r*2-1);
+}
+function makeOcean(n){
+  const t=n*0.1;
+  return Math.sin(t)+Math.sin(t*1.73+0.8)*0.55+Math.sin(t*2.91+1.4)*0.28+Math.sin(t*0.31+0.5)*0.35;
+}
+
+// Lorenz attractor
+function lorenz(steps) {
+  const pts=[];
+  let x=0.1,y=0,z=0;
+  const s=10,r=28,b=8/3,dt=0.005;
+  for(let i=0;i<steps+200;i++){
+    const dx=s*(y-x), dy=x*(r-z)-y, dz=x*y-b*z;
+    x+=dx*dt; y+=dy*dt; z+=dz*dt;
+    if(i>200) pts.push([x,y,z]);
+  }
+  // Normalize to [-1,1]
+  const xs=pts.map(p=>p[0]),ys=pts.map(p=>p[1]),zs=pts.map(p=>p[2]);
+  const nrm=(arr)=>{const mn=Math.min(...arr),mx=Math.max(...arr),r=mx-mn||1;return arr.map(v=>(v-mn)/r*2-1);};
+  const nx=nrm(xs),ny=nrm(ys),nz=nrm(zs);
+  return pts.map((_,i)=>[nx[i],ny[i],nz[i]]);
+}
+const lorenzPts = lorenz(N);
+
+// Lightning — dielectric breakdown, precomputed
+function makeLightning() {
+  const GW=80, GH=60;
+  const grid=new Uint8Array(GW*GH), pot=new Float32Array(GW*GH);
+  for(let x=0;x<GW;x++) pot[x]=1.0;
+  grid[Math.floor(GW/2)]=1;
+  const path=[[Math.floor(GW/2),0]];
+  // Fast Gauss-Seidel solve
+  function solve(iters){ for(let it=0;it<iters;it++){ for(let y=1;y<GH-1;y++) for(let x=1;x<GW-1;x++){ if(grid[y*GW+x]){pot[y*GW+x]=0;continue;} pot[y*GW+x]=(pot[(y-1)*GW+x]+pot[(y+1)*GW+x]+pot[y*GW+x-1]+pot[y*GW+x+1])*0.25; } for(let x=0;x<GW;x++) pot[x]=1.0; } }
+  solve(200);
+  const eta=2.5;
+  while(path.length < GW*GH*0.45){
+    const front=[];
+    for(let y=0;y<GH;y++) for(let x=0;x<GW;x++){
+      if(grid[y*GW+x]) continue;
+      if((x>0&&grid[y*GW+x-1])||(x<GW-1&&grid[y*GW+x+1])||(y>0&&grid[(y-1)*GW+x])||(y<GH-1&&grid[(y+1)*GW+x])) front.push([x,y,Math.pow(Math.max(0,pot[y*GW+x]),eta)]);
+    }
+    if(!front.length) break;
+    const tot=front.reduce((s,f)=>s+f[2],0); if(!tot) break;
+    let r=Math.random()*tot,cum=0,ch=front[0];
+    for(const f of front){ cum+=f[2]; if(r<=cum){ch=f;break;} }
+    grid[ch[1]*GW+ch[0]]=1; pot[ch[1]*GW+ch[0]]=0; path.push([ch[0],ch[1]]);
+    solve(12);
+  }
+  // Turn path into 1D signal and delay-embed
+  const lx=path.map(p=>p[0]), ly=path.map(p=>p[1]);
+  const mn_x=Math.min(...lx),mx_x=Math.max(...lx),rng_x=mx_x-mn_x||1;
+  const mn_y=Math.min(...ly),mx_y=Math.max(...ly),rng_y=mx_y-mn_y||1;
+  return path.map((p,i)=>{
+    const nx=(p[0]-mn_x)/rng_x*2-1, ny=(p[1]-mn_y)/rng_y*2-1;
+    const dir= i>0 ? (path[i][0]-path[i-1][0])*0.3+(path[i][1]-path[i-1][1])*0.3 : 0;
+    return nx*0.5+ny*0.3+dir;
+  });
+}
+const lightningRaw = makeLightning();
+const lightningNorm = (()=>{ const mn=Math.min(...lightningRaw),mx=Math.max(...lightningRaw),r=mx-mn||1; return lightningRaw.map(v=>(v-mn)/r*2-1); })();
+let lightningPts=[];
+
+const rawSeq = recaman(N);
+const trend  = movingAvg(rawSeq, 30);
+const residual = normalize(rawSeq.map((v,i)=>v-trend[i]));
+
+const oceanRaw = [];
+for(let i=0;i<N;i++) oceanRaw.push(makeOcean(i));
+const ocean = normalize(oceanRaw);
+
+// 3D projection
+function project(x,y,z) {
+  // Rotate around X then Y
+  const cosX=Math.cos(rotX), sinX=Math.sin(rotX);
+  const cosY=Math.cos(rotY), sinY=Math.sin(rotY);
+  // Rotate Y
+  const x1=x*cosY+z*sinY, z1=-x*sinY+z*cosY;
+  // Rotate X
+  const y2=y*cosX-z1*sinX, z2=y*sinX+z1*cosX;
+  const W=cv.width, H=cv.height;
+  const fov=600*zoom;
+  const sx=W/2 + x1*fov/(z2+2);
+  const sy=H/2 - y2*fov/(z2+2);
+  const depth=z2;
+  return {sx,sy,depth};
+}
+
+let recamanPts=[], oceanPts=[];
+
+function buildPoints() {
+  const lag = parseInt(slLag.value);
+  recamanPts=[];
+  const warmup=60; // let moving average stabilize before plotting
+  for(let i=warmup;i<N-2*lag;i++){
+    recamanPts.push([residual[i], residual[i+lag], residual[i+2*lag]]);
+  }
+  oceanPts=[];
+  for(let i=0;i<N-2*lag;i++){
+    oceanPts.push([ocean[i], ocean[i+lag], ocean[i+2*lag]]);
+  }
+  lightningPts=[];
+  const L=lightningNorm;
+  for(let i=0;i<L.length-2*lag;i++){
+    lightningPts.push([L[i], L[i+lag], L[i+2*lag]]);
+  }
+}
+buildPoints();
+
+// Mode
+let mode='recaman';
+document.getElementById('btnRecaman').addEventListener('click',()=>{ mode='recaman'; setActive('btnRecaman'); draw(); });
+document.getElementById('btnOcean').addEventListener('click',()=>{ mode='ocean'; setActive('btnOcean'); draw(); });
+document.getElementById('btnLorenz').addEventListener('click',()=>{ mode='lorenz'; setActive('btnLorenz'); draw(); });
+document.getElementById('btnLightning').addEventListener('click',()=>{ mode='lightning'; setActive('btnLightning'); draw(); });
+document.getElementById('btnBoth').addEventListener('click',()=>{ mode='both'; setActive('btnBoth'); draw(); });
+function setActive(id){ ['btnRecaman','btnOcean','btnLorenz','btnLightning','btnBoth'].forEach(b=>document.getElementById(b).classList.remove('on')); document.getElementById(id).classList.add('on'); }
+
+function drawPortrait(pts, colorFn, trail) {
+  const n = Math.min(pts.length, trail);
+  const start = animPos !== null ? Math.max(0, animPos-n) : Math.max(0, pts.length-n);
+  const end   = animPos !== null ? Math.min(pts.length, animPos) : pts.length;
+
+  // Sort by depth for painter's algorithm
+  const projected = [];
+  for(let i=start;i<end;i++){
+    const p=project(...pts[i]);
+    projected.push({i, p, t:(i-start)/(end-start)});
+  }
+  projected.sort((a,b)=>a.p.depth-b.p.depth);
+
+  // Draw lines
+  ctx.lineWidth=1.2;
+  for(let j=1;j<projected.length;j++){
+    const a=projected[j-1], b=projected[j];
+    const alpha=b.t*0.85+0.1;
+    ctx.strokeStyle=colorFn(b.t, alpha);
+    ctx.beginPath();
+    ctx.moveTo(a.p.sx, a.p.sy);
+    ctx.lineTo(b.p.sx, b.p.sy);
+    ctx.stroke();
+  }
+
+  // Draw head
+  if(projected.length>0){
+    const head=projected[projected.length-1];
+    ctx.fillStyle=colorFn(1,1);
+    ctx.beginPath();
+    ctx.arc(head.p.sx, head.p.sy, 3,0,Math.PI*2);
+    ctx.fill();
+  }
+}
+
+function draw() {
+  cv.width=cv.offsetWidth; cv.height=cv.offsetHeight;
+  ctx.fillStyle='#030508'; ctx.fillRect(0,0,cv.width,cv.height);
+
+  // Draw axes
+  const axes=[[[1,0,0],[0,0,0]],[[0,1,0],[0,0,0]],[[0,0,1],[0,0,0]]];
+  const axColors=['#f44','#4f4','#44f'];
+  const axLabels=['X','Y','Z'];
+  axes.forEach(([end,start],i)=>{
+    const s=project(...start), e=project(...end);
+    ctx.strokeStyle=axColors[i]; ctx.lineWidth=0.7; ctx.setLineDash([2,4]);
+    ctx.beginPath(); ctx.moveTo(s.sx,s.sy); ctx.lineTo(e.sx,e.sy); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle=axColors[i]; ctx.font='10px monospace';
+    ctx.fillText(axLabels[i], e.sx+3, e.sy+3);
+  });
+
+  const trail=parseInt(slTrail.value);
+  const lag=parseInt(slLag.value);
+
+  if(mode==='recaman'||mode==='both'){
+    drawPortrait(recamanPts,
+      (t,a)=>`hsla(${150+t*120},80%,60%,${a})`,
+      trail);
+  }
+  if(mode==='ocean'||mode==='both'){
+    drawPortrait(oceanPts,
+      (t,a)=>`hsla(${200+t*60},70%,55%,${a})`,
+      trail);
+  }
+  if(mode==='lorenz'||mode==='both'){
+    drawPortrait(lorenzPts,
+      (t,a)=>`hsla(${30+t*60},90%,65%,${a})`,
+      trail);
+  }
+  if(mode==='lightning'||mode==='both'){
+    drawPortrait(lightningPts,
+      (t,a)=>`hsla(${260-t*200},85%,${40+t*35}%,${a})`,
+      trail);
+  }
+
+  // Label
+  const modeLabels = {
+    recaman:   'Recamán [green]\nstrange attractor\nnever closes, never random\nlooks like: lightning, magnetism',
+    ocean:     'Ocean wave [blue]\ntorus — closed loop\nrepeats forever, absorbs everything\nlooks like: black hole, capsule, spaceship',
+    lorenz:    'Lorenz attractor [gold]\nthe butterfly\ndeterministic chaos\nlooks like: two eyes, a vortex pair',
+    lightning: 'Lightning [purple→white]\ndielectric breakdown\nelectric field finds its path\nlooks like: branching, never crossing itself',
+    both:      'green=Recamán  blue=ocean  gold=Lorenz  purple=Lightning\nfour different rules, same 3D space'
+  };
+  labelEl.innerHTML = (modeLabels[mode]||'').replace(/\n/g,'<br>') + '<br><br>drag to rotate<br>scroll to zoom';
+}
+
+// Auto-rotate
+const slSpeed  = document.getElementById('slSpeed');
+const lblSpeed = document.getElementById('lblSpeed');
+slSpeed.addEventListener('input', ()=>{ lblSpeed.textContent=slSpeed.value; });
+
+// PCA: find the two principal axes of the point cloud
+function computePCA(pts) {
+  if(pts.length<3) return null;
+  const mx=pts.reduce((s,p)=>s+p[0],0)/pts.length;
+  const my=pts.reduce((s,p)=>s+p[1],0)/pts.length;
+  const mz=pts.reduce((s,p)=>s+p[2],0)/pts.length;
+  // Covariance matrix (3x3)
+  let cxx=0,cyy=0,czz=0,cxy=0,cxz=0,cyz=0;
+  for(const p of pts){
+    const dx=p[0]-mx,dy=p[1]-my,dz=p[2]-mz;
+    cxx+=dx*dx;cyy+=dy*dy;czz+=dz*dz;
+    cxy+=dx*dy;cxz+=dx*dz;cyz+=dy*dz;
+  }
+  const n=pts.length;
+  cxx/=n;cyy/=n;czz/=n;cxy/=n;cxz/=n;cyz/=n;
+  // Power iteration for largest eigenvector
+  function powerIter(A, iters=200){
+    let v=[1,1,1]; // start
+    for(let i=0;i<iters;i++){
+      const nv=[
+        A[0]*v[0]+A[1]*v[1]+A[2]*v[2],
+        A[1]*v[0]+A[3]*v[1]+A[4]*v[2],
+        A[2]*v[0]+A[4]*v[1]+A[5]*v[2]
+      ];
+      const len=Math.sqrt(nv[0]**2+nv[1]**2+nv[2]**2)||1;
+      v=[nv[0]/len,nv[1]/len,nv[2]/len];
+    }
+    return v;
+  }
+  const A=[cxx,cxy,cxz,cyy,cyz,czz]; // upper triangle flat
+  const v1=powerIter(A);
+  // Find rotX, rotY that align v1 with screen's Z axis (pointing away = face-on)
+  const targetRotY = Math.atan2(v1[0], v1[2]);
+  const targetRotX = Math.atan2(-v1[1], Math.sqrt(v1[0]**2+v1[2]**2));
+  return {rotX: targetRotX, rotY: targetRotY};
+}
+
+document.getElementById('btnFace').addEventListener('click',()=>{
+  const pts = mode==='recaman' ? recamanPts : mode==='ocean' ? oceanPts : mode==='lorenz' ? lorenzPts : mode==='lightning' ? lightningPts : recamanPts;
+  const result = computePCA(pts);
+  if(!result) return;
+  // Smooth animate to the face angle
+  const startX=rotX, startY=rotY;
+  const dX=result.rotX-startX, dY=result.rotY-startY;
+  let t=0;
+  function snap(){
+    t+=0.03;
+    rotX=startX+dX*(1-Math.pow(1-Math.min(t,1),3));
+    rotY=startY+dY*(1-Math.pow(1-Math.min(t,1),3));
+    draw();
+    if(t<1) requestAnimationFrame(snap);
+  }
+  snap();
+});
+
+// Track Shape: sweep lag while PCA keeps the face pointing at you
+let trackFrame=null, tracking=false;
+document.getElementById('btnTrack').addEventListener('click',()=>{
+  if(tracking){
+    tracking=false; cancelAnimationFrame(trackFrame);
+    document.getElementById('btnTrack').textContent='▶ Track Shape'; return;
+  }
+  tracking=true;
+  document.getElementById('btnTrack').textContent='■ Stop Track';
+  let lagVal=1, dir=1;
+  const lagMax=parseInt(slLag.max)||30;
+  function trackStep(){
+    if(!tracking) return;
+    // Set lag
+    const speed = parseInt(slSpeed.value);
+    lagVal += dir * 0.004 * speed;
+    if(lagVal>=lagMax){ lagVal=lagMax; dir=-1; }
+    if(lagVal<=1){ lagVal=1; dir=1; }
+    slLag.value=Math.round(lagVal);
+    lblLag.textContent=Math.round(lagVal);
+    buildPoints();
+    // PCA: find face for current mode's points
+    const pts = mode==='recaman'?recamanPts:mode==='ocean'?oceanPts:mode==='lorenz'?lorenzPts:mode==='lightning'?lightningPts:recamanPts;
+    const face=computePCA(pts);
+    if(face){
+      // Smooth toward face angle — gentler tracking
+      const ease = 0.04 + speed*0.003;
+      rotX += (face.rotX-rotX)*ease;
+      rotY += (face.rotY-rotY)*ease;
+    }
+    draw();
+    trackFrame=requestAnimationFrame(trackStep);
+  }
+  trackStep();
+});
+
+let animFrame=null, animating=false, animPos=null;
+document.getElementById('btnAnim').addEventListener('click',()=>{
+  if(animating){ animating=false; animPos=null; cancelAnimationFrame(animFrame); document.getElementById('btnAnim').textContent='▶ Animate'; draw(); return; }
+  animating=true; animPos=0; document.getElementById('btnAnim').textContent='■ Stop';
+  let frameCount=0;
+  function step(){
+    if(!animating) return;
+    const speed = parseInt(slSpeed.value);
+    // Trail only — no rotation, mouse drag handles that
+    frameCount++;
+    const advanceEvery = Math.max(1, Math.floor(21-speed));
+    if(frameCount % advanceEvery === 0){
+      animPos += Math.max(1, Math.floor(speed/5));
+    }
+    draw();
+    animFrame=requestAnimationFrame(step);
+  }
+  step();
+});
+document.getElementById('btnStop').addEventListener('click',()=>{
+  animating=false; animPos=null;
+  tracking=false; cancelAnimationFrame(trackFrame);
+  cancelAnimationFrame(animFrame);
+  document.getElementById('btnAnim').textContent='▶ Animate';
+  document.getElementById('btnTrack').textContent='▶ Track Shape';
+  draw();
+});
+
+draw();
+</script>
+</body>
+</html>

@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>Recamán Life</title>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body { background:#000; color:#ccc; font-family:monospace; overflow:hidden; }
+#ui {
+  padding:7px 12px; display:flex; gap:14px; align-items:center;
+  border-bottom:1px solid #111; font-size:11px; flex-wrap:wrap;
+  user-select:none;
+}
+.spd button {
+  background:#111; color:#555; border:1px solid #1a1a1a;
+  padding:3px 10px; cursor:pointer; font-family:monospace; font-size:11px;
+}
+.spd button.on { color:#ccc; border-color:#444; background:#1a1a1a; }
+.spd button:hover { color:#aaa; }
+#restartBtn {
+  background:#111; color:#555; border:1px solid #222;
+  padding:3px 10px; cursor:pointer; font-family:monospace; font-size:11px;
+}
+#restartBtn:hover { color:#ccc; }
+.leg { display:flex; gap:12px; }
+.dot { display:inline-block; width:7px; height:7px; margin-right:3px; vertical-align:middle; }
+#info { color:#444; margin-left:auto; }
+canvas { display:block; cursor:crosshair; }
+#overlay {
+  position:fixed; bottom:12px; left:12px; font-size:10px; color:#333;
+  pointer-events:none; letter-spacing:1px;
+}
+</style>
+</head>
+<body>
+
+<div id="ui">
+  <div class="spd">
+    <button onclick="setSpd(1)" class="on">1×</button>
+    <button onclick="setSpd(2)">2×</button>
+    <button onclick="setSpd(10)">10×</button>
+    <button onclick="setSpd(100)">100×</button>
+    <button onclick="setSpd(500)">500×</button>
+    <button onclick="setSpd(2000)">2000×</button>
+  </div>
+  <button id="restartBtn" onclick="restart()">↺</button>
+  <div class="leg">
+    <span><span class="dot" style="background:#ff9900"></span>subtract</span>
+    <span><span class="dot" style="background:#00ddff"></span>add new</span>
+    <span><span class="dot" style="background:#ffdd00"></span>revisit</span>
+    <span><span class="dot" style="background:#111111"></span>unvisited</span>
+  </div>
+  <div id="info">ready</div>
+</div>
+<canvas id="c"></canvas>
+<div id="overlay" id="ov"></div>
+
+<script>
+// ── Spiral map: integer k → grid cell (x,y) ──────────────────────
+// Ulam-style spiral from center outward
+function buildSpiralMap(W, H) {
+  // Returns array: spiralPos[k] = x + y*W  (or -1 if off grid)
+  const total = W * H;
+  const posArr = new Int32Array(total * 2).fill(-1); // [x0,y0, x1,y1, ...]
+  // We'll store up to 'total' integers
+  let x = Math.floor(W / 2), y = Math.floor(H / 2);
+  let dx = 1, dy = 0, steps = 1, taken = 0, turns = 0;
+  const result = new Int32Array(total * 2).fill(-1);
+  for (let k = 0; k < total; k++) {
+    if (x >= 0 && x < W && y >= 0 && y < H) {
+      result[k * 2]     = x;
+      result[k * 2 + 1] = y;
+    }
+    // step
+    x += dx; y += dy; taken++;
+    if (taken === steps) {
+      taken = 0;
+      const ndx = -dy, ndy = dx; dx = ndx; dy = ndy; // rotate left
+      turns++;
+      if (turns % 2 === 0) steps++;
+    }
+  }
+  return result;
+}
+
+// ── Recamán sequence ──────────────────────────────────────────────
+function buildRecaman(N) {
+  const seq   = new Int32Array(N);
+  const moves = new Uint8Array(N); // 1=subtract
+  const revs  = new Uint8Array(N); // 1=revisit
+  const seen  = new Set();
+  seq[0] = 0; seen.add(0);
+  for (let n = 1; n < N; n++) {
+    const sub = seq[n - 1] - n;
+    if (sub >= 0 && !seen.has(sub)) {
+      seq[n] = sub; moves[n] = 1;
+    } else {
+      const add = seq[n - 1] + n;
+      seq[n] = add;
+      if (seen.has(add)) revs[n] = 1;
+    }
+    seen.add(seq[n]);
+  }
+  return { seq, moves, revs };
+}
+
+// ── Globals ───────────────────────────────────────────────────────
+const canvas = document.getElementById('c');
+const ctx    = canvas.getContext('2d');
+const infoEl = document.getElementById('info');
+const ovEl   = document.getElementById('overlay');
+
+let CELL = 3; // pixels per cell
+let W, H, spiralMap, recaman, imgData, pixels;
+let step = 0, spd = 1, animId = null;
+let covered = 0, totalCells = 0, N = 0;
+
+// track which grid cells have been colored (for coverage)
+let cellColored; // Uint8Array
+
+function init() {
+  if (animId) { cancelAnimationFrame(animId); animId = null; }
+
+  const avW = window.innerWidth;
+  const avH = window.innerHeight - 42;
+  CELL = 2;
+  W = Math.floor(avW / CELL);
+  H = Math.floor(avH / CELL);
+  canvas.width  = W * CELL;
+  canvas.height = H * CELL;
+
+  totalCells = W * H;
+  spiralMap  = buildSpiralMap(W, H);
+  cellColored = new Uint8Array(totalCells);
+
+  // Need enough Recamán terms: a(N) ≈ 2N, want to cover up to totalCells
+  N = Math.min(Math.ceil(totalCells * 6), 2000000);
+  recaman = buildRecaman(N);
+
+  imgData = ctx.createImageData(canvas.width, canvas.height);
+  pixels  = imgData.data;
+  // Fill dark background
+  for (let i = 0; i < pixels.length; i += 4) {
+    pixels[i] = 8; pixels[i+1] = 8; pixels[i+2] = 8; pixels[i+3] = 255;
+  }
+  ctx.putImageData(imgData, 0, 0);
+
+  step = 0; covered = 0;
+  updateInfo();
+}
+
+function setCell(x, y, r, g, b) {
+  const px = x * CELL, py = y * CELL;
+  for (let dy = 0; dy < CELL; dy++) {
+    for (let dx = 0; dx < CELL; dx++) {
+      const i = 4 * ((py + dy) * canvas.width + (px + dx));
+      pixels[i] = r; pixels[i+1] = g; pixels[i+2] = b; pixels[i+3] = 255;
+    }
+  }
+}
+
+function advance(steps) {
+  const { seq, moves, revs } = recaman;
+  let changed = false;
+  const end = Math.min(step + steps, N);
+
+  for (let s = step; s < end; s++) {
+    const val = seq[s];
+    if (val < 0 || val >= totalCells) continue;
+    const sx = spiralMap[val * 2];
+    const sy = spiralMap[val * 2 + 1];
+    if (sx < 0) continue;
+
+    // Color
+    let r, g, b;
+    if (moves[s]) { r=255; g=153; b=0; }        // orange — subtract
+    else if (revs[s]) { r=255; g=221; b=0; }    // yellow — revisit
+    else { r=0; g=221; b=255; }                 // cyan   — add new
+
+    // Track coverage
+    const idx = sy * W + sx;
+    if (!cellColored[idx]) { cellColored[idx] = 1; covered++; }
+
+    setCell(sx, sy, r, g, b);
+    changed = true;
+  }
+
+  step = end;
+  if (changed) ctx.putImageData(imgData, 0, 0);
+  updateInfo();
+
+  if (step >= N) {
+    infoEl.textContent += ' — sequence complete';
+    cancelAnimationFrame(animId); animId = null;
+  }
+}
+
+function updateInfo() {
+  const pct = (covered / totalCells * 100).toFixed(2);
+  const remaining = totalCells - covered;
+  infoEl.textContent =
+    `step ${step.toLocaleString()} / ${N.toLocaleString()}` +
+    ` · coverage ${pct}%` +
+    ` · unvisited ${remaining.toLocaleString()}`;
+}
+
+function loop() {
+  advance(spd);
+  if (step < N) animId = requestAnimationFrame(loop);
+}
+
+function setSpd(s) {
+  spd = s;
+  document.querySelectorAll('.spd button').forEach(b => {
+    b.classList.toggle('on', b.textContent === s + '×');
+  });
+}
+
+function restart() {
+  init();
+  animId = requestAnimationFrame(loop);
+}
+
+// ── Hover: show integer at cell ───────────────────────────────────
+canvas.addEventListener('mousemove', e => {
+  const rect = canvas.getBoundingClientRect();
+  const mx = Math.floor((e.clientX - rect.left) / CELL);
+  const my = Math.floor((e.clientY - rect.top)  / CELL);
+  if (mx < 0 || mx >= W || my < 0 || my >= H) return;
+  // Find which integer k maps here
+  // (reverse lookup: use spiralMap)
+  // For now just show grid position
+  const dist = Math.round(Math.sqrt((mx-W/2)**2 + (my-H/2)**2));
+  document.getElementById('overlay').textContent =
+    `grid (${mx},${my}) · dist from center ${dist}`;
+});
+
+// ── Boot ──────────────────────────────────────────────────────────
+init();
+animId = requestAnimationFrame(loop);
+window.addEventListener('resize', restart);
+</script>
+</body>
+</html>

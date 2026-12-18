@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>The Recamán Sequence</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #030308; overflow: hidden; font-family: 'Georgia', serif; }
+  canvas { display: block; position: fixed; top: 0; left: 0; }
+  .cap {
+    position: fixed; pointer-events: none; z-index: 20;
+    color: rgba(230,245,255,0); transition: color 2s;
+    text-align: center; left: 50%; transform: translateX(-50%);
+  }
+  .cap.on  { color: rgba(230,245,255,0.90); }
+  .cap.dim { color: rgba(230,245,255,0.05); transition: color 1.8s; }
+  #h1 { top: 6vh; font-size: 3.4vw; letter-spacing: 0.2em; font-weight: 300; text-transform: uppercase; }
+  #h2 { bottom: 7vh; font-size: 1.3vw; letter-spacing: 0.2em; }
+  #h3 { top: 42%; font-size: 1.9vw; letter-spacing: 0.08em; line-height: 2.4; }
+  #rule { top: 14vh; font-size: 1.3vw; letter-spacing: 0.06em; color: rgba(220,230,255,0); transition: color 2s; }
+  #rule.on { color: rgba(200,210,255,0.55); }
+  #rule.dim { color: rgba(200,210,255,0.03); transition: color 1.8s; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="cap" id="h1"></div>
+<div class="cap" id="h2"></div>
+<div class="cap" id="h3"></div>
+<div class="cap" id="rule"></div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const W = window.innerWidth, H = window.innerHeight;
+canvas.width = W; canvas.height = H;
+ctx.fillStyle = '#030308';
+ctx.fillRect(0,0,W,H);
+
+// Compute Recamán sequence
+const N = 90;
+const seq = new Array(N);
+const seenNums = new Set();
+seq[0] = 0; seenNums.add(0);
+for (let n = 1; n < N; n++) {
+  const m = seq[n-1] - n;
+  if (m > 0 && !seenNums.has(m)) { seq[n] = m; }
+  else                            { seq[n] = seq[n-1] + n; }
+  seenNums.add(seq[n]);
+}
+
+const maxVal = Math.max(...seq);
+const MARGIN = W * 0.04;
+const SCALE  = (W - 2*MARGIN) / maxVal;
+const LINE_Y = Math.round(H * 0.56); // number line position
+
+// Draw the number line and tick at 0
+function drawLine() {
+  ctx.strokeStyle = 'rgba(200,210,255,0.18)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(MARGIN - 20, LINE_Y);
+  ctx.lineTo(W - MARGIN + 20, LINE_Y);
+  ctx.stroke();
+  // Tick at 0
+  ctx.fillStyle = 'rgba(200,210,255,0.3)';
+  ctx.font = `${Math.round(W*0.009)}px Georgia`;
+  ctx.textAlign = 'center';
+  ctx.fillText('0', MARGIN, LINE_Y + 18);
+}
+
+// Draw a single arc
+function drawArc(n, alpha) {
+  const v1 = seq[n-1], v2 = seq[n];
+  const x1 = MARGIN + v1 * SCALE;
+  const x2 = MARGIN + v2 * SCALE;
+  const mx = (x1 + x2) / 2;
+  const r  = Math.abs(x2 - x1) / 2;
+  if (r < 0.5) return;
+
+  const above = v2 > v1; // goes right → arc above; goes left → below
+
+  const hue = (n / N) * 300 + 30; // gold→teal→blue→violet
+  const lit  = 62;
+
+  // Glow pass
+  ctx.beginPath();
+  if (above) {
+    ctx.arc(mx, LINE_Y, r, Math.PI, 0, false);
+  } else {
+    ctx.arc(mx, LINE_Y, r, 0, Math.PI, false);
+  }
+  ctx.strokeStyle = `hsla(${hue},80%,${lit}%,${0.07*alpha})`;
+  ctx.lineWidth = 6;
+  ctx.stroke();
+
+  // Sharp pass
+  ctx.beginPath();
+  if (above) {
+    ctx.arc(mx, LINE_Y, r, Math.PI, 0, false);
+  } else {
+    ctx.arc(mx, LINE_Y, r, 0, Math.PI, false);
+  }
+  ctx.strokeStyle = `hsla(${hue},80%,${lit}%,${0.72*alpha})`;
+  ctx.lineWidth = 1.1;
+  ctx.stroke();
+}
+
+// --- Animation state ---
+let arcIdx    = 1;        // next arc to draw
+let frameCount = 0;
+const ARCS_PER_FRAME = 1;
+const FRAMES_PER_ARC = 4; // draw one arc every 4 frames
+let time = 0, lastTs = null;
+let evFired = new Set();
+
+// Caption helpers
+const els = {
+  h1: document.getElementById('h1'),
+  h2: document.getElementById('h2'),
+  h3: document.getElementById('h3'),
+  rule: document.getElementById('rule'),
+};
+function show(id,t){ els[id].textContent=t; els[id].classList.remove('dim'); els[id].classList.add('on'); }
+function hide(id){ els[id].classList.remove('on'); els[id].classList.add('dim');
+  setTimeout(()=>{ els[id].classList.remove('dim'); els[id].textContent=''; },2000); }
+
+const EVENTS = [
+  [0.5,  ()=>show('h1','The Recam\xe1n Sequence')],
+  [1.5,  ()=>show('h2','Bernardo Recam\xe1n Santos \xb7 1991 \xb7 OEIS A005132')],
+  [3,    ()=>show('rule','a(n) = a(n−1) − n, if positive and new\xa0\xa0\xa0|\xa0\xa0\xa0otherwise a(n) = a(n−1) + n')],
+  [9,    ()=>hide('h2')],
+  [12,   ()=>show('h3','Start at 0.\nEach step: try to subtract.\nIf you’d go negative,\nor land somewhere you’ve been,\nadd instead.')],
+  [30,   ()=>hide('h3')],
+  [33,   ()=>show('h3','Arc going right: moved forward.\nArc going left: moved back.\nA step back never lands\non a number already visited.')],
+  [50,   ()=>{ hide('h3'); hide('rule'); }],
+  [55,   ()=>show('h3','Does this sequence\nhit every positive integer?\n\nNobody knows.\nIt’s been open since 1991.')],
+  [73,   ()=>hide('h3')],
+  [78,   ()=>show('h3','Computers have checked\nbillions of terms.\nThey keep finding missed integers.\nAnd sometimes filling them in later.')],
+  [96,   ()=>hide('h3')],
+  [101,  ()=>show('h3','42 first appears at step 20.\nBut 19 hasn’t shown up yet\nby term 10,000.\nIt arrives at step 99,734.')],
+  [118,  ()=>{ hide('h3'); hide('h1'); }],
+  [123,  ()=>{ show('h1','The Recam\xe1n Sequence'); show('h2','a(n) = a(n−1) − n (if positive and new) \xb7 otherwise +n \xb7 open since 1991'); }],
+];
+
+drawLine();
+
+// Pre-draw arcs that exist
+let drawnUpTo = 0;
+
+function frame(ts) {
+  if (!lastTs) lastTs = ts;
+  const dt = Math.min((ts-lastTs)/1000, 0.05);
+  lastTs = ts;
+  time += dt;
+  frameCount++;
+
+  // Draw next arc every FRAMES_PER_ARC frames
+  if (arcIdx < N && frameCount % FRAMES_PER_ARC === 0) {
+    drawArc(arcIdx, 1.0);
+    arcIdx++;
+  }
+
+  EVENTS.forEach((ev,i)=>{ if(!evFired.has(i)&&time>=ev[0]){ evFired.add(i); ev[1](); }});
+  requestAnimationFrame(frame);
+}
+
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

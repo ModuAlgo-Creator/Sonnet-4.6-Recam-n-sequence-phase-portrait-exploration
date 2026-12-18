@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Recamán — The Face</title>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body { background:#030508; color:#ccd; font-family:monospace; overflow:hidden; display:flex; flex-direction:column; height:100vh; }
+#top { display:flex; gap:8px; align-items:center; padding:8px 12px; flex-wrap:wrap; font-size:11px; }
+button { background:#1a2240; border:1px solid #336; color:#8af; padding:5px 14px; cursor:pointer; font-size:11px; font-family:monospace; }
+button:hover { background:#1e2a50; }
+button.on { background:#1e3060; border-color:#66a; color:#adf; }
+label { color:#778; display:flex; align-items:center; gap:4px; }
+#main { flex:1; display:grid; grid-template-columns:1fr 1fr; grid-template-rows:1fr 1fr; gap:2px; padding:0 4px 4px; min-height:0; }
+.view { position:relative; border:1px solid #0d1520; overflow:hidden; }
+canvas { position:absolute; top:0; left:0; width:100%; height:100%; }
+.vlabel { position:absolute; top:5px; left:7px; font-size:9px; color:#334; pointer-events:none; }
+#notes { position:absolute; bottom:0; right:0; width:260px; font-size:10px; color:#446; line-height:1.7; padding:8px; pointer-events:none; }
+</style>
+</head>
+<body>
+<div id="top">
+  <button id="btnBoth" class="on">Both moves</button>
+  <button id="btnSub">Subtract only</button>
+  <button id="btnAdd">Add only</button>
+  <label>Lag: <input type="range" id="slLag" min="1" max="30" value="8" style="width:100px"> <span id="lblLag">8</span></label>
+  <label>Trail: <input type="range" id="slTrail" min="50" max="500" value="400" style="width:80px"> <span id="lblTrail">400</span></label>
+  <span id="stInfo" style="color:#556; font-size:10px;"></span>
+</div>
+<div id="main">
+  <div class="view" id="vFace"><canvas id="cvFace"></canvas><div class="vlabel">FACE — PCA optimal angle</div></div>
+  <div class="view" id="vTop"><canvas id="cvTop"></canvas><div class="vlabel">TOP</div></div>
+  <div class="view" id="vSide"><canvas id="cvSide"></canvas><div class="vlabel">SIDE</div></div>
+  <div class="view" id="vFree"><canvas id="cvFree"></canvas><div class="vlabel">FREE — drag to rotate</div><div id="notes"></div></div>
+</div>
+
+<script>
+const N = 600;
+
+// Recamán
+function recaman(N){
+  const s=[], seen=new Set(); s[0]=0; seen.add(0);
+  for(let n=1;n<N;n++){
+    const b=s[n-1]-n;
+    s[n]=(b>0&&!seen.has(b))?b:s[n-1]+n;
+    seen.add(s[n]);
+  }
+  return s;
+}
+function movingAvg(arr,w){
+  return arr.map((v,i)=>{let s=0,c=0;for(let j=Math.max(0,i-w);j<=Math.min(arr.length-1,i+w);j++){s+=arr[j];c++;}return s/c;});
+}
+function normalize(arr){
+  const mn=Math.min(...arr),mx=Math.max(...arr),r=mx-mn||1;
+  return arr.map(v=>(v-mn)/r*2-1);
+}
+
+const rawSeq  = recaman(N);
+const trend   = movingAvg(rawSeq, 30);
+const residual= normalize(rawSeq.map((v,i)=>v-trend[i]));
+
+// Which rule fired at each step: true=subtract(went back), false=add(forced forward)
+const moves = rawSeq.map((v,i)=>{ if(i===0)return false; return v < rawSeq[i-1]; });
+
+// PCA — power iteration for top 2 eigenvectors
+function pca(pts){
+  const mx=pts.reduce((s,p)=>s+p[0],0)/pts.length;
+  const my=pts.reduce((s,p)=>s+p[1],0)/pts.length;
+  const mz=pts.reduce((s,p)=>s+p[2],0)/pts.length;
+  let cxx=0,cyy=0,czz=0,cxy=0,cxz=0,cyz=0;
+  for(const p of pts){
+    const dx=p[0]-mx,dy=p[1]-my,dz=p[2]-mz;
+    cxx+=dx*dx;cyy+=dy*dy;czz+=dz*dz;cxy+=dx*dy;cxz+=dx*dz;cyz+=dy*dz;
+  }
+  const n=pts.length; cxx/=n;cyy/=n;czz/=n;cxy/=n;cxz/=n;cyz/=n;
+  function matvec(v){ return [cxx*v[0]+cxy*v[1]+cxz*v[2], cxy*v[0]+cyy*v[1]+cyz*v[2], cxz*v[0]+cyz*v[1]+czz*v[2]]; }
+  function norm(v){ const l=Math.sqrt(v[0]**2+v[1]**2+v[2]**2)||1; return v.map(x=>x/l); }
+  function dot(a,b){ return a[0]*b[0]+a[1]*b[1]+a[2]*b[2]; }
+  // First eigenvector
+  let v1=[1,0.5,0.3];
+  for(let i=0;i<300;i++) v1=norm(matvec(v1));
+  // Deflate and get second
+  let v2=[0.3,1,0.5];
+  for(let i=0;i<300;i++){
+    const mv=matvec(v2);
+    const d=dot(mv,v1);
+    v2=norm([mv[0]-d*v1[0],mv[1]-d*v1[1],mv[2]-d*v1[2]]);
+  }
+  // Third = cross product
+  const v3=[v1[1]*v2[2]-v1[2]*v2[1], v1[2]*v2[0]-v1[0]*v2[2], v1[0]*v2[1]-v1[1]*v2[0]];
+  return {v1, v2, v3}; // v3 = viewing direction for face-on
+}
+
+// Controls — declared here so buildPoints() can read them
+const slLag=document.getElementById('slLag');
+const slTrail=document.getElementById('slTrail');
+
+// Build portrait points
+let allPts=[], subPts=[], addPts=[];
+function buildPoints(){
+  const lag=parseInt(slLag.value);
+  allPts=[]; subPts=[]; addPts=[];
+  const warmup=60;
+  for(let i=warmup;i<N-2*lag;i++){
+    const pt=[residual[i],residual[i+lag],residual[i+2*lag]];
+    const isSub=moves[i];
+    allPts.push({pt, isSub, idx:i});
+    if(isSub) subPts.push({pt,idx:i});
+    else addPts.push({pt,idx:i});
+  }
+}
+buildPoints();
+
+// Projections
+let pcaAxes=null;
+function getFaceAxes(pts){
+  if(pts.length<10) return null;
+  return pca(pts.map(p=>p.pt));
+}
+
+// Free view rotation
+let rotX=0.4, rotY=-0.6;
+let drag=false,lmx=0,lmy=0;
+const cvFree=document.getElementById('cvFree');
+cvFree.addEventListener('mousedown',e=>{drag=true;lmx=e.clientX;lmy=e.clientY;});
+cvFree.addEventListener('mouseup',()=>drag=false);
+cvFree.addEventListener('mouseleave',()=>drag=false);
+cvFree.addEventListener('mousemove',e=>{if(!drag)return;rotY+=(e.clientX-lmx)*0.012;rotX+=(e.clientY-lmy)*0.012;lmx=e.clientX;lmy=e.clientY;drawAll();});
+cvFree.addEventListener('wheel',e=>{freeZoom*=e.deltaY>0?0.92:1.09;freeZoom=Math.max(0.2,Math.min(6,freeZoom));drawAll();},{passive:true});
+let freeZoom=1;
+
+function projectStandard(x,y,z,cv,zoom=1){
+  const cosX=Math.cos(rotX),sinX=Math.sin(rotX),cosY=Math.cos(rotY),sinY=Math.sin(rotY);
+  const x1=x*cosY+z*sinY,z1=-x*sinY+z*cosY;
+  const y2=y*cosX-z1*sinX,z2=y*sinX+z1*cosX;
+  const W=cv.width,H=cv.height,fov=Math.min(W,H)*1.0*zoom;
+  return {sx:W/2+x1*fov/(z2+2.5),sy:H/2-y2*fov/(z2+2.5),d:z2};
+}
+
+function projectOrtho(x,y,z,cv,axes,zoom=1){
+  // Project onto axes.v1 (screen X) and axes.v2 (screen Y)
+  const W=cv.width,H=cv.height;
+  const sx2d=x*axes.v1[0]+y*axes.v1[1]+z*axes.v1[2];
+  const sy2d=x*axes.v2[0]+y*axes.v2[1]+z*axes.v2[2];
+  const depth=x*axes.v3[0]+y*axes.v3[1]+z*axes.v3[2];
+  const scale=Math.min(W,H)*0.42*zoom;
+  return {sx:W/2+sx2d*scale,sy:H/2-sy2d*scale,d:depth};
+}
+
+// Top/side views use fixed orthographic projections relative to PCA axes
+function projectTop(x,y,z,cv,axes,zoom=1){
+  const W=cv.width,H=cv.height;
+  const sx2d=x*axes.v1[0]+y*axes.v1[1]+z*axes.v1[2];
+  const sz2d=x*axes.v3[0]+y*axes.v3[1]+z*axes.v3[2];
+  const depth=x*axes.v2[0]+y*axes.v2[1]+z*axes.v2[2];
+  const scale=Math.min(W,H)*0.42*zoom;
+  return {sx:W/2+sx2d*scale,sy:H/2-sz2d*scale,d:depth};
+}
+function projectSide(x,y,z,cv,axes,zoom=1){
+  const W=cv.width,H=cv.height;
+  const sy2d=x*axes.v2[0]+y*axes.v2[1]+z*axes.v2[2];
+  const sz2d=x*axes.v3[0]+y*axes.v3[1]+z*axes.v3[2];
+  const depth=x*axes.v1[0]+y*axes.v1[1]+z*axes.v1[2];
+  const scale=Math.min(W,H)*0.42*zoom;
+  return {sx:W/2+sz2d*scale,sy:H/2-sy2d*scale,d:depth};
+}
+
+function drawView(cv, projFn, pts, trail){
+  const rect=cv.parentElement.getBoundingClientRect();
+  cv.width=rect.width||cv.offsetWidth||400; cv.height=rect.height||cv.offsetHeight||300;
+  const ctx=cv.getContext('2d');
+  ctx.fillStyle='#030508'; ctx.fillRect(0,0,cv.width,cv.height);
+  const mode=getMode();
+  const drawSet=(set,colorFn)=>{
+    if(!set.length) return;
+    const n=Math.min(set.length,trail);
+    const sub=set.slice(set.length-n);
+    const proj=sub.map((p,i)=>({p:projFn(...p.pt),t:i/sub.length,isSub:p.isSub}));
+    proj.sort((a,b)=>a.p.d-b.p.d);
+    ctx.lineWidth=1.1;
+    for(let i=1;i<proj.length;i++){
+      const t=proj[i].t;
+      ctx.strokeStyle=colorFn(t, proj[i].isSub);
+      ctx.beginPath();
+      ctx.moveTo(proj[i-1].p.sx,proj[i-1].p.sy);
+      ctx.lineTo(proj[i].p.sx,proj[i].p.sy);
+      ctx.stroke();
+    }
+    if(proj.length>0){
+      const h=proj[proj.length-1];
+      ctx.fillStyle='#fff'; ctx.beginPath(); ctx.arc(h.p.sx,h.p.sy,2.5,0,Math.PI*2); ctx.fill();
+    }
+  };
+  const colorBoth=(t,isSub)=>isSub?`hsla(30,90%,${35+t*45}%,${0.2+t*0.75})`:`hsla(185,80%,${30+t*40}%,${0.2+t*0.75})`;
+  const colorSub=(t)=>`hsla(30,90%,${35+t*45}%,${0.2+t*0.75})`;
+  const colorAdd=(t)=>`hsla(185,80%,${30+t*40}%,${0.2+t*0.75})`;
+  if(mode==='both') drawSet(allPts, colorBoth);
+  else if(mode==='sub') drawSet(subPts, colorSub);
+  else drawSet(addPts, colorAdd);
+}
+
+function getMode(){
+  if(document.getElementById('btnSub').classList.contains('on')) return 'sub';
+  if(document.getElementById('btnAdd').classList.contains('on')) return 'add';
+  return 'both';
+}
+
+function drawAll(){
+  const trail=parseInt(slTrail.value);
+  const pts = getMode()==='sub'?subPts:getMode()==='add'?addPts:allPts;
+  pcaAxes=getFaceAxes(allPts);
+
+  // Face view
+  if(pcaAxes){
+    drawView(document.getElementById('cvFace'), (x,y,z)=>projectOrtho(x,y,z,document.getElementById('cvFace'),pcaAxes), pts, trail);
+    drawView(document.getElementById('cvTop'),  (x,y,z)=>projectTop(x,y,z,document.getElementById('cvTop'),pcaAxes),  pts, trail);
+    drawView(document.getElementById('cvSide'), (x,y,z)=>projectSide(x,y,z,document.getElementById('cvSide'),pcaAxes), pts, trail);
+  }
+  // Free view
+  drawView(cvFree, (x,y,z)=>projectStandard(x,y,z,cvFree,freeZoom), pts, trail);
+
+  // Notes
+  if(pcaAxes){
+    const v=pcaAxes.v1, w=pcaAxes.v2, n=pcaAxes.v3;
+    const lag=slLag.value;
+    const subCount=subPts.length, addCount=addPts.length;
+    document.getElementById('notes').innerHTML=
+      `lag: ${lag}<br>`+
+      `subtract moves (orange): ${subCount}<br>`+
+      `add moves (cyan): ${addCount}<br>`+
+      `ratio: ${(subCount/(subCount+addCount)*100).toFixed(1)}% backward<br><br>`+
+      `PCA face normal:<br>`+
+      `[${n.map(x=>x.toFixed(2)).join(', ')}]<br><br>`+
+      `drag free view to explore<br>face view is locked to optimal angle`;
+  }
+}
+
+// Controls
+slLag.addEventListener('input',()=>{ document.getElementById('lblLag').textContent=slLag.value; buildPoints(); drawAll(); });
+slTrail.addEventListener('input',()=>{ document.getElementById('lblTrail').textContent=slTrail.value; drawAll(); });
+
+['btnBoth','btnSub','btnAdd'].forEach(id=>{
+  document.getElementById(id).addEventListener('click',()=>{
+    ['btnBoth','btnSub','btnAdd'].forEach(b=>document.getElementById(b).classList.remove('on'));
+    document.getElementById(id).classList.add('on');
+    drawAll();
+  });
+});
+
+window.addEventListener('load', ()=>{ setTimeout(drawAll, 150); });
+window.addEventListener('resize', drawAll);
+</script>
+</body>
+</html>

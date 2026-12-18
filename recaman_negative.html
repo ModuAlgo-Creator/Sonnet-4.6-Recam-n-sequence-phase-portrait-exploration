@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>Recamán — Negative Start Explorer</title>
+<style>
+* { box-sizing: border-box; }
+body { background:#000; color:#ccc; font-family:monospace; margin:0; padding:16px; }
+canvas { border:1px solid #222; display:block; }
+.controls { margin-bottom:12px; display:flex; gap:20px; align-items:flex-end; flex-wrap:wrap; }
+.ctrl { display:flex; flex-direction:column; gap:4px; }
+label { color:#666; font-size:11px; letter-spacing:1px; text-transform:uppercase; }
+input[type=number] { background:#111; color:#ccc; border:1px solid #444; padding:4px 8px;
+  width:90px; font-family:monospace; font-size:13px; }
+input[type=checkbox] { margin-right:4px; }
+button { background:#111; color:#ccc; border:1px solid #444; padding:6px 16px;
+  cursor:pointer; font-family:monospace; font-size:13px; }
+button:hover { background:#1a1a1a; border-color:#666; }
+.panels { display:grid; grid-template-columns:1fr 1fr; gap:12px; max-width:100%; overflow:hidden; }
+h3 { margin:0 0 6px 0; color:#555; font-size:10px; text-transform:uppercase; letter-spacing:2px; }
+.info { font-size:11px; color:#555; margin-top:10px; line-height:1.8; }
+.info span { color:#888; }
+.legend { font-size:11px; margin-top:6px; display:flex; gap:16px; }
+.dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:4px; vertical-align:middle; }
+</style>
+</head>
+<body>
+
+<div class="controls">
+  <div class="ctrl">
+    <label>Start value</label>
+    <input type="number" id="startVal" value="-100" step="10">
+  </div>
+  <div class="ctrl">
+    <label>Terms (N)</label>
+    <input type="number" id="nTerms" value="600" min="100" max="5000" step="100">
+  </div>
+  <div class="ctrl">
+    <label>Lag</label>
+    <input type="number" id="lag" value="1" min="1" max="20">
+  </div>
+  <div class="ctrl">
+    <label>MA half-window</label>
+    <input type="number" id="window" value="30" min="5" max="200">
+  </div>
+  <div class="ctrl">
+    <label>Options</label>
+    <label><input type="checkbox" id="noFloor"> Allow negatives (no floor)</label>
+  </div>
+  <button onclick="run()">Run ▶</button>
+</div>
+
+<div class="panels">
+  <div>
+    <h3>Sequence values over time</h3>
+    <canvas id="seqCanvas" width="520" height="300"></canvas>
+  </div>
+  <div>
+    <h3>Phase portrait — residual lag-<span id="lagLabel">1</span></h3>
+    <canvas id="phaseCanvas" width="520" height="300"></canvas>
+  </div>
+</div>
+
+<div class="legend">
+  <span><span class="dot" style="background:#ff9900"></span>subtract</span>
+  <span><span class="dot" style="background:#00ddff"></span>add (new)</span>
+  <span><span class="dot" style="background:#ffdd00"></span>add (revisit)</span>
+  <span id="zeroInfo" style="color:#555;font-size:11px;"></span>
+</div>
+<div class="info" id="info"></div>
+
+<script>
+function buildSequence(start, N, allowNeg) {
+  const seq = new Array(N);
+  const moves = new Array(N).fill(false);
+  const revisits = new Array(N).fill(false);
+  const seen = new Set();
+  seq[0] = start;
+  seen.add(start);
+
+  for (let n = 1; n < N; n++) {
+    const sub = seq[n-1] - n;
+    const canSub = !seen.has(sub) && (allowNeg || sub >= 0);
+    if (canSub) {
+      seq[n] = sub;
+      moves[n] = true;
+    } else {
+      const add = seq[n-1] + n;
+      seq[n] = add;
+      moves[n] = false;
+      if (seen.has(add)) revisits[n] = true;
+    }
+    seen.add(seq[n]);
+  }
+  return { seq, moves, revisits, visited: seen };
+}
+
+function movingAverage(seq, half) {
+  const N = seq.length;
+  const ma = new Array(N);
+  for (let i = 0; i < N; i++) {
+    let sum = 0, count = 0;
+    const lo = Math.max(0, i - half), hi = Math.min(N-1, i + half);
+    for (let j = lo; j <= hi; j++) { sum += seq[j]; count++; }
+    ma[i] = sum / count;
+  }
+  return ma;
+}
+
+function drawSequence(seq, moves, revisits, N) {
+  const canvas = document.getElementById('seqCanvas');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  ctx.fillStyle = '#000'; ctx.fillRect(0,0,W,H);
+
+  const pad = 24;
+  const minV = Math.min(...seq), maxV = Math.max(...seq);
+  const range = maxV - minV || 1;
+  const toX = i => pad + (i / (N-1)) * (W - 2*pad);
+  const toY = v => (H-pad) - ((v - minV) / range) * (H - 2*pad);
+
+  // Zero line
+  if (minV < 0 && maxV >= 0) {
+    const y0 = toY(0);
+    ctx.strokeStyle = '#2a2a2a'; ctx.lineWidth = 1; ctx.setLineDash([6,4]);
+    ctx.beginPath(); ctx.moveTo(pad, y0); ctx.lineTo(W-pad, y0); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#444'; ctx.font = '10px monospace';
+    ctx.fillText('0', 4, y0+4);
+  }
+
+  // Start value line
+  if (seq[0] !== 0) {
+    const ys = toY(seq[0]);
+    ctx.strokeStyle = '#1a1a1a'; ctx.lineWidth = 1; ctx.setLineDash([2,4]);
+    ctx.beginPath(); ctx.moveTo(pad, ys); ctx.lineTo(W-pad, ys); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // Sequence
+  for (let i = 1; i < N; i++) {
+    ctx.strokeStyle = moves[i] ? '#ff9900' : revisits[i] ? '#ffdd00' : '#00ddff';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(toX(i-1), toY(seq[i-1]));
+    ctx.lineTo(toX(i), toY(seq[i]));
+    ctx.stroke();
+  }
+
+  // Start marker
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.arc(toX(0), toY(seq[0]), 3, 0, 2*Math.PI); ctx.fill();
+  ctx.fillStyle = '#555'; ctx.font = '10px monospace';
+  ctx.fillText('start: '+seq[0], toX(0)+6, toY(seq[0])+4);
+}
+
+function drawPhase(res, moves, revisits, N, lag) {
+  const canvas = document.getElementById('phaseCanvas');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  ctx.fillStyle = '#000'; ctx.fillRect(0,0,W,H);
+  document.getElementById('lagLabel').textContent = lag;
+
+  const pts = [];
+  for (let i = 0; i < N - lag; i++) {
+    pts.push({ x: res[i], y: res[i+lag], isSub: moves[i], isRev: revisits[i] });
+  }
+
+  const xs = pts.map(p=>p.x), ys = pts.map(p=>p.y);
+  const minX = Math.min(...xs), maxX = Math.max(...xs);
+  const minY = Math.min(...ys), maxY = Math.max(...ys);
+  const rX = maxX - minX || 1, rY = maxY - minY || 1;
+  const pad = 20;
+  const toX = v => pad + ((v - minX) / rX) * (W - 2*pad);
+  const toY = v => (H-pad) - ((v - minY) / rY) * (H - 2*pad);
+
+  // Axes at zero
+  ctx.strokeStyle = '#1e1e1e'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(toX(0),pad); ctx.lineTo(toX(0),H-pad); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(pad,toY(0)); ctx.lineTo(W-pad,toY(0)); ctx.stroke();
+
+  // Points
+  for (const p of pts) {
+    ctx.fillStyle = p.isSub ? '#ff9900' : p.isRev ? '#ffdd00' : '#00ddff';
+    ctx.fillRect(toX(p.x)-1, toY(p.y)-1, 2, 2);
+  }
+
+  // Last point highlight
+  const last = pts[pts.length-1];
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.arc(toX(last.x), toY(last.y), 4, 0, 2*Math.PI); ctx.fill();
+}
+
+function run() {
+  const start   = parseInt(document.getElementById('startVal').value) || 0;
+  const N       = parseInt(document.getElementById('nTerms').value)   || 600;
+  const lag     = parseInt(document.getElementById('lag').value)      || 1;
+  const half    = parseInt(document.getElementById('window').value)   || 30;
+  const allowNeg = document.getElementById('noFloor').checked;
+
+  const { seq, moves, revisits, visited } = buildSequence(start, N, allowNeg);
+  const ma  = movingAverage(seq, half);
+  const res = seq.map((v,i) => v - ma[i]);
+
+  // Resize canvases to fit pane
+  const paneW = Math.min(window.innerWidth - 40, 860);
+  const cW = Math.floor(paneW / 2) - 10;
+  document.getElementById('seqCanvas').width = cW;
+  document.getElementById('phaseCanvas').width = cW;
+
+  drawSequence(seq, moves, revisits, N);
+  drawPhase(res, moves, revisits, N, lag);
+
+  // Stats
+  const nSub = moves.slice(1).filter(Boolean).length;
+  const nAdd = moves.slice(1).filter(m=>!m).length;
+  const nRev = revisits.filter(Boolean).length;
+
+  // Zero crossing
+  let crossStep = -1;
+  for (let i = 1; i < N; i++) {
+    if (seq[i-1] < 0 && seq[i] >= 0) { crossStep = i; break; }
+  }
+  document.getElementById('zeroInfo').textContent =
+    start < 0
+      ? (crossStep >= 0 ? `crosses 0 at step ${crossStep}` : 'never crosses 0')
+      : '';
+
+  // Missing integers up to max(seq)
+  const maxSeen = Math.max(...seq);
+  let missingCount = 0;
+  for (let k = Math.min(0, start); k <= Math.min(maxSeen, 10000); k++) {
+    if (!visited.has(k)) missingCount++;
+  }
+
+  document.getElementById('info').innerHTML =
+    `<span>subtracts:</span> ${nSub} &nbsp;&nbsp;` +
+    `<span>adds (new):</span> ${nAdd - nRev} &nbsp;&nbsp;` +
+    `<span>revisits:</span> ${nRev} (${(100*nRev/Math.max(1,nAdd)).toFixed(1)}% of adds)<br>` +
+    `<span>start:</span> ${seq[0]} &nbsp;&nbsp;` +
+    `<span>final:</span> ${seq[N-1]} &nbsp;&nbsp;` +
+    `<span>range visited:</span> ${Math.min(...seq)} to ${Math.max(...seq)}<br>` +
+    `<span>missing integers (up to min(10k, max)):</span> ${missingCount}` +
+    (start < 0 && crossStep >= 0 ? ` &nbsp;&nbsp;<span>zero crossed at step:</span> ${crossStep}` : '');
+}
+
+run();
+</script>
+</body>
+</html>
